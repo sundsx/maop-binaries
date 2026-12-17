@@ -1,0 +1,171 @@
+name: Build PHP (arm64 + x86_64) & Update Manifest
+
+on:
+  workflow_dispatch:
+    inputs:
+      php_version:
+        description: "Versione PHP (es. 8.3.16 o 8.4.4)"
+        required: true
+        default: "8.4.4"
+        type: string
+      min_macos:
+        description: "Versione minima macOS"
+        required: false
+        default: "13.0"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build PHP (${{ matrix.arch }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies (pkg-config, bison, re2c, autoconf)
+        run: |
+          set -e
+          brew install pkg-config bison re2c autoconf
+
+      - name: Download, build and package PHP (${{ matrix.arch }})
+        id: pkg
+        run: |
+          set -e
+          VER="${{ inputs.php_version }}"
+          ARCH="${{ matrix.arch }}"
+          NCPU="$(sysctl -n hw.ncpu)"
+
+          if [ "$ARCH" = "x86_64" ]; then
+            OPENSSL_TARGET="darwin64-x86_64-cc"
+          else
+            OPENSSL_TARGET="darwin64-arm64-cc"
+          fi
+
+          PHP_TAR="php-${VER}.tar.gz"
+          PHP_URL="https://www.php.net/distributions/${PHP_TAR}"
+
+          OPENSSL_VER="3.4.0"
+          OPENSSL_TAR="openssl-${OPENSSL_VER}.tar.gz"
+          OPENSSL_URL="https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/${OPENSSL_TAR}"
+
+          ONIG_VER="6.9.9"
+          ONIG_TAR="onig-${ONIG_VER}.tar.gz"
+          ONIG_URL="https://github.com/kkos/oniguruma/releases/download/v${ONIG_VER}/${ONIG_TAR}"
+
+          DEPS_PREFIX="${GITHUB_WORKSPACE}/work/deps"
+          INSTALL_PREFIX="${GITHUB_WORKSPACE}/work/install"
+
+          mkdir -p work/php-src work/openssl-src work/onig-src "$DEPS_PREFIX" "$INSTALL_PREFIX" work/staging
+
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$PHP_URL" -o "work/${PHP_TAR}"
+          tar -xzf "work/${PHP_TAR}" -C work/php-src --strip-components=1
+
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$OPENSSL_URL" -o "work/${OPENSSL_TAR}"
+          tar -xzf "work/${OPENSSL_TAR}" -C work/openssl-src --strip-components=1
+
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$ONIG_URL" -o "work/${ONIG_TAR}"
+          tar -xzf "work/${ONIG_TAR}" -C work/onig-src --strip-components=1
+
+          # 1. OpenSSL per ${OPENSSL_TARGET}
+          cd work/openssl-src
+          ./Configure "${OPENSSL_TARGET}" \
+            --prefix="${DEPS_PREFIX}/openssl" \
+            --openssldir="${DEPS_PREFIX}/openssl/ssl" \
+            no-shared \
+            no-tests
+          make -j"${NCPU}" build_sw
+          make install_sw
+          cd "${GITHUB_WORKSPACE}"
+
+          # 2. Oniguruma (per mbstring) per ${ARCH}
+          cd work/onig-src
+          ./configure \
+            --prefix="${DEPS_PREFIX}/onig" \
+            --disable-shared \
+            --enable-static \
+            CC="clang -arch ${ARCH}" \
+            CFLAGS="-arch ${ARCH} -O2" \
+            LDFLAGS="-arch ${ARCH}"
+          make -j"${NCPU}"
+          make install
+          cd "${GITHUB_WORKSPACE}"
+
+          # 3. PHP per ${ARCH}
+          cd work/php-src
+          export PKG_CONFIG_PATH="${DEPS_PREFIX}/openssl/lib/pkgconfig:${DEPS_PREFIX}/onig/lib/pkgconfig"
+          export CPPFLAGS="-arch ${ARCH} -O2 -I${DEPS_PREFIX}/openssl/include -I${DEPS_PREFIX}/onig/include"
+          export CFLAGS="-arch ${ARCH} -O2"
+          export LDFLAGS="-arch ${ARCH} -L${DEPS_PREFIX}/openssl/lib -L${DEPS_PREFIX}/onig/lib"
+
+          ./configure \
+            --prefix="${INSTALL_PREFIX}" \
+            --enable-fpm \
+            --enable-mbstring \
+            --enable-pdo \
+            --with-pdo-sqlite \
+            --with-sqlite3 \
+            --enable-mysqlnd \
+            --with-mysqli=mysqlnd \
+            --with-pdo-mysql=mysqlnd \
+            --with-openssl \
+            --enable-bcmath \
+            --enable-sockets \
+            --with-zlib
+
+          make -j"${NCPU}"
+          make install
+          cd "${GITHUB_WORKSPACE}"
+
+          mkdir -p work/staging/bin work/staging/sbin work/staging/etc
+          cp work/install/bin/php work/staging/bin/php
+          cp work/install/sbin/php-fpm work/staging/sbin/php-fpm
+          cp work/php-src/php.ini-development work/staging/etc/php.ini-development
+          chmod +x work/staging/bin/php work/staging/sbin/php-fpm
+
+          echo "=== VERIFICA BINARI (${ARCH}) ==="
+          file work/staging/bin/php work/staging/sbin/php-fpm
+          otool -L work/staging/bin/php work/staging/sbin/php-fpm
+
+          OUT_TAR="php-${VER}-macos-${ARCH}.tar.gz"
+          tar -czf "work/${OUT_TAR}" -C work/staging .
+
+          SIZE_BYTES=$(/usr/bin/stat -f%z "work/${OUT_TAR}")
+          SHA256=$(/usr/bin/shasum -a 256 "work/${OUT_TAR}" | /usr/bin/awk '{print $1}')
+          TAG="php-v${VER}"
+          RELEASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${OUT_TAR}"
+
+          cat <<EOF > "work/meta-${ARCH}.json"
+          {
+            "arch": "${ARCH}",
+            "url": "${RELEASE_URL}",
+            "sha256": "${SHA256}",
+            "size_bytes": ${SIZE_BYTES}
+          }
+          EOF
+
+          cat "work/meta-${ARCH}.json"
+          echo "out_tar=${OUT_TAR}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build metadata artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: php-meta-${{ matrix.arch }}
+          path: work/meta-${{ matrix.arch }}.json
+
+      - name: Publish Release Asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          name: PHP ${{ inputs.php_version }} (macOS)
+          files: work/${{ steps.pkg.outputs.out_tar }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
