@@ -28,40 +28,7 @@ jobs:
         with:
           ref: main
 
-      - name: Download, extract and repackage Node.js (${{ matrix.arch }})
-        id: pkg
-        run: |
-          set -e
-          VER="${{ inputs.node_version }}"
-          ARCH="${{ matrix.arch }}"
-          SRC_TAR="node-v${VER}-darwin-${ARCH}.tar.gz"
-          SRC_URL="https://nodejs.org/dist/v${VER}/${SRC_TAR}"
-
-          mkdir -p work/staging
-          curl -fsSL "$SRC_URL" -o "work/${SRC_TAR}"
-          tar -xzf "work/${SRC_TAR}" -C work/staging --strip-components=1
-
-          OUT_TAR="nodejs-${VER}-macos-${ARCH}.tar.gz"
-          tar -czf "work/${OUT_TAR}" -C work/staging .
-
-          SIZE_BYTES=$(/usr/bin/stat -f%z "work/${OUT_TAR}")
-          SHA256=$(/usr/bin/shasum -a 256 "work/${OUT_TAR}" | /usr/bin/awk '{print $1}')
-          TAG="nodejs-v${VER}"
-          RELEASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${OUT_TAR}"
-
-          cat <<EOF > "work/meta-${ARCH}.json"
-          {
-            "arch": "${ARCH}",
-            "url": "${RELEASE_URL}",
-            "sha256": "${SHA256}",
-            "size_bytes": ${SIZE_BYTES}
-          }
-          EOF
-
-          cat "work/meta-${ARCH}.json"
-
-          echo "out_tar=${OUT_TAR}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+      - name: Download
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
