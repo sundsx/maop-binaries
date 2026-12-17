@@ -99,6 +99,7 @@ jobs:
           cd "${GITHUB_WORKSPACE}"
 
           # 3. PHP per ${ARCH}
+          SDK_ROOT="$(xcrun --show-sdk-path)"
           cd work/php-src
           export PKG_CONFIG_PATH="${DEPS_PREFIX}/openssl/lib/pkgconfig:${DEPS_PREFIX}/onig/lib/pkgconfig"
           export CPPFLAGS="-arch ${ARCH} -O2 -I${DEPS_PREFIX}/openssl/include -I${DEPS_PREFIX}/onig/include"
@@ -107,6 +108,7 @@ jobs:
 
           ./configure \
             --prefix="${INSTALL_PREFIX}" \
+            --with-iconv="${SDK_ROOT}/usr" \
             --enable-fpm \
             --enable-mbstring \
             --enable-pdo \
