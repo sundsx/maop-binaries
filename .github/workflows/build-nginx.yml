@@ -68,10 +68,18 @@ jobs:
             OPENSSL_TARGET="darwin64-arm64-cc"
           fi
 
-          cd work/src
-          export CFLAGS="-arch ${ARCH} -O2"
-          export LDFLAGS="-arch ${ARCH}"
+          # 1. Pre-build PCRE2 esplicitamente per ${ARCH}
+          cd work/pcre2-src
+          ./configure \
+            --disable-shared \
+            --enable-static \
+            CFLAGS="-arch ${ARCH} -O2" \
+            LDFLAGS="-arch ${ARCH}"
+          make -j"$(sysctl -n hw.ncpu)"
+          cd "${GITHUB_WORKSPACE}"
 
+          # 2. Build Nginx collegando PCRE2 già compilata per ${ARCH} e OpenSSL per ${OPENSSL_TARGET}
+          cd work/src
           ./configure \
             --prefix="${GITHUB_WORKSPACE}/work/install" \
             --with-http_ssl_module \
