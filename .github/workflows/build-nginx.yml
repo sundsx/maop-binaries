@@ -43,26 +43,24 @@ jobs:
           SRC_URL="https://nginx.org/download/${SRC_TAR}"
 
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
-          PCRE_PREFIX="$(brew --prefix pcre2)"
-          ZLIB_PREFIX="$(brew --prefix zlib)"
+          PCRE2_PREFIX="$(brew --prefix pcre2)"
+
+          PCRE2_CFLAGS="$(PKG_CONFIG_PATH="${PCRE2_PREFIX}/lib/pkgconfig" pkg-config --cflags libpcre2-8 2>/dev/null || echo "-I${PCRE2_PREFIX}/include")"
+          PCRE2_LIBS="$(PKG_CONFIG_PATH="${PCRE2_PREFIX}/lib/pkgconfig" pkg-config --libs libpcre2-8 2>/dev/null || echo "-L${PCRE2_PREFIX}/lib -lpcre2-8")"
 
           mkdir -p work/src work/install work/staging
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$SRC_URL" -o "work/${SRC_TAR}"
           tar -xzf "work/${SRC_TAR}" -C work/src --strip-components=1
 
           cd work/src
-          CFLAGS="-arch ${ARCH} -O2 -Wno-unterminated-string-initialization -I${OPENSSL_PREFIX}/include -I${PCRE_PREFIX}/include"
-          LDFLAGS="-arch ${ARCH} -L${OPENSSL_PREFIX}/lib -L${PCRE_PREFIX}/lib"
-
           ./configure \
             --prefix="${GITHUB_WORKSPACE}/work/install" \
             --with-http_ssl_module \
             --with-http_v2_module \
             --with-http_realip_module \
             --with-http_gzip_static_module \
-            --with-pcre \
-            --with-cc-opt="${CFLAGS}" \
-            --with-ld-opt="${LDFLAGS}"
+            --with-cc-opt="-arch ${ARCH} -O2 -Wno-unterminated-string-initialization -I${OPENSSL_PREFIX}/include ${PCRE2_CFLAGS}" \
+            --with-ld-opt="-arch ${ARCH} -L${OPENSSL_PREFIX}/lib ${PCRE2_LIBS}"
 
           make -j"$(sysctl -n hw.ncpu)"
           make install
