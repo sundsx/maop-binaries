@@ -63,6 +63,9 @@ jobs:
           tar -xzf "work/${OPENSSL_TAR}" -C work/openssl-src --strip-components=1
 
           cd work/src
+          export CC="clang -arch ${ARCH}"
+          export CXX="clang++ -arch ${ARCH}"
+
           ./configure \
             --prefix="${GITHUB_WORKSPACE}/work/install" \
             --with-http_ssl_module \
@@ -70,11 +73,12 @@ jobs:
             --with-http_realip_module \
             --with-http_gzip_static_module \
             --with-pcre="${GITHUB_WORKSPACE}/work/pcre2-src" \
+            --with-pcre-jit \
             --with-openssl="${GITHUB_WORKSPACE}/work/openssl-src" \
             --with-cc-opt="-arch ${ARCH} -O2 -Wno-unterminated-string-initialization" \
             --with-ld-opt="-arch ${ARCH}"
 
-          make -j"$(sysctl -n hw.ncpu)"
+          make -j"$(sysctl -n hw.ncpu)" CC="clang -arch ${ARCH}"
           make install
           cd "${GITHUB_WORKSPACE}"
 
