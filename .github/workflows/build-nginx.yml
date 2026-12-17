@@ -68,17 +68,35 @@ jobs:
             OPENSSL_TARGET="darwin64-arm64-cc"
           fi
 
-          # 1. Pre-build PCRE2 esplicitamente per ${ARCH}
+          PCRE2_PREFIX="${GITHUB_WORKSPACE}/work/deps-install/pcre2"
+          OPENSSL_PREFIX="${GITHUB_WORKSPACE}/work/deps-install/openssl"
+          NCPU="$(sysctl -n hw.ncpu)"
+
+          # 1. Pre-build e installazione PCRE2 statica per ${ARCH}
           cd work/pcre2-src
           ./configure \
+            --prefix="${PCRE2_PREFIX}" \
             --disable-shared \
             --enable-static \
+            CC="clang -arch ${ARCH}" \
             CFLAGS="-arch ${ARCH} -O2" \
             LDFLAGS="-arch ${ARCH}"
-          make -j"$(sysctl -n hw.ncpu)"
+          make -j"${NCPU}"
+          make install
           cd "${GITHUB_WORKSPACE}"
 
-          # 2. Build Nginx collegando PCRE2 già compilata per ${ARCH} e OpenSSL per ${OPENSSL_TARGET}
+          # 2. Pre-build e installazione OpenSSL per ${OPENSSL_TARGET} (senza test)
+          cd work/openssl-src
+          ./Configure "${OPENSSL_TARGET}" \
+            --prefix="${OPENSSL_PREFIX}" \
+            --openssldir="${OPENSSL_PREFIX}/ssl" \
+            no-shared \
+            no-tests
+          make -j"${NCPU}" build_sw
+          make install_sw
+          cd "${GITHUB_WORKSPACE}"
+
+          # 3. Build Nginx collegando le librerie già compilate per ${ARCH}
           cd work/src
           ./configure \
             --prefix="${GITHUB_WORKSPACE}/work/install" \
@@ -86,14 +104,10 @@ jobs:
             --with-http_v2_module \
             --with-http_realip_module \
             --with-http_gzip_static_module \
-            --with-pcre="${GITHUB_WORKSPACE}/work/pcre2-src" \
-            --with-pcre-jit \
-            --with-openssl="${GITHUB_WORKSPACE}/work/openssl-src" \
-            --with-openssl-opt="${OPENSSL_TARGET}" \
-            --with-cc-opt="-arch ${ARCH} -O2 -Wno-unterminated-string-initialization" \
-            --with-ld-opt="-arch ${ARCH}"
+            --with-cc-opt="-arch ${ARCH} -O2 -Wno-unterminated-string-initialization -I${PCRE2_PREFIX}/include -I${OPENSSL_PREFIX}/include" \
+            --with-ld-opt="-arch ${ARCH} -L${PCRE2_PREFIX}/lib -L${OPENSSL_PREFIX}/lib"
 
-          make -j"$(sysctl -n hw.ncpu)"
+          make -j"${NCPU}"
           make install
           cd "${GITHUB_WORKSPACE}"
 
