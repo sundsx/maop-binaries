@@ -62,10 +62,13 @@ jobs:
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$OPENSSL_URL" -o "work/${OPENSSL_TAR}"
           tar -xzf "work/${OPENSSL_TAR}" -C work/openssl-src --strip-components=1
 
-          cd work/src
-          export CC="clang -arch ${ARCH}"
-          export CXX="clang++ -arch ${ARCH}"
+          if [ "$ARCH" = "x86_64" ]; then
+            OPENSSL_TARGET="darwin64-x86_64-cc"
+          else
+            OPENSSL_TARGET="darwin64-arm64-cc"
+          fi
 
+          cd work/src
           ./configure \
             --prefix="${GITHUB_WORKSPACE}/work/install" \
             --with-http_ssl_module \
@@ -75,10 +78,11 @@ jobs:
             --with-pcre="${GITHUB_WORKSPACE}/work/pcre2-src" \
             --with-pcre-jit \
             --with-openssl="${GITHUB_WORKSPACE}/work/openssl-src" \
+            --with-openssl-opt="${OPENSSL_TARGET}" \
             --with-cc-opt="-arch ${ARCH} -O2 -Wno-unterminated-string-initialization" \
             --with-ld-opt="-arch ${ARCH}"
 
-          make -j"$(sysctl -n hw.ncpu)" CC="clang -arch ${ARCH}"
+          make -j"$(sysctl -n hw.ncpu)"
           make install
           cd "${GITHUB_WORKSPACE}"
 
