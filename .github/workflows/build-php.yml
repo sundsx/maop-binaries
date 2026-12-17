@@ -64,6 +64,27 @@ jobs:
 
           mkdir -p work/php-src work/openssl-src work/onig-src "$DEPS_PREFIX" "$INSTALL_PREFIX" work/staging
 
+          CURL_VER="8.11.1"
+          CURL_TAR="curl-${CURL_VER}.tar.gz"
+          CURL_URL="https://curl.se/download/${CURL_TAR}"
+
+          LIBZIP_VER="1.11.2"
+          LIBZIP_TAR="libzip-${LIBZIP_VER}.tar.gz"
+          LIBZIP_URL="https://libzip.org/download/${LIBZIP_TAR}"
+
+          ICU_VER="76.1"
+          ICU_TAG="release-${ICU_VER//./-}"
+          ICU_TAR="icu4c-${ICU_VER//./_}-src.tgz"
+          ICU_URL="https://github.com/unicode-org/icu/releases/download/${ICU_TAG}/${ICU_TAR}"
+
+          DEPS_PREFIX="${GITHUB_WORKSPACE}/work/deps"
+          INSTALL_PREFIX="${GITHUB_WORKSPACE}/work/install"
+
+          mkdir -p \
+            work/php-src work/openssl-src work/onig-src \
+            work/curl-src work/libzip-src work/icu-src \
+            "$DEPS_PREFIX" "$INSTALL_PREFIX" work/staging
+
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$PHP_URL" -o "work/${PHP_TAR}"
           tar -xzf "work/${PHP_TAR}" -C work/php-src --strip-components=1
 
@@ -72,6 +93,15 @@ jobs:
 
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$ONIG_URL" -o "work/${ONIG_TAR}"
           tar -xzf "work/${ONIG_TAR}" -C work/onig-src --strip-components=1
+
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$CURL_URL" -o "work/${CURL_TAR}"
+          tar -xzf "work/${CURL_TAR}" -C work/curl-src --strip-components=1
+
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$LIBZIP_URL" -o "work/${LIBZIP_TAR}"
+          tar -xzf "work/${LIBZIP_TAR}" -C work/libzip-src --strip-components=1
+
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$ICU_URL" -o "work/${ICU_TAR}"
+          tar -xzf "work/${ICU_TAR}" -C work/icu-src --strip-components=1
 
           # 1. OpenSSL per ${OPENSSL_TARGET}
           cd work/openssl-src
@@ -84,32 +114,86 @@ jobs:
           make install_sw
           cd "${GITHUB_WORKSPACE}"
 
-          # 2. Oniguruma (per mbstring) per ${ARCH}
+          # 2. Oniguruma per ${ARCH}
           cd work/onig-src
           ./configure \
             --prefix="${DEPS_PREFIX}/onig" \
             --disable-shared \
             --enable-static \
             CC="clang -arch ${ARCH}" \
-            CFLAGS="-arch ${ARCH} -O2" \
+            CFLAGS="-arch ${ARCH} -O2 -std=gnu17" \
             LDFLAGS="-arch ${ARCH}"
           make -j"${NCPU}"
           make install
           cd "${GITHUB_WORKSPACE}"
 
-          # 3. PHP per ${ARCH}
+          # 3. libcurl statica (con OpenSSL) per ${ARCH}
+          cd work/curl-src
+          ./configure \
+            --prefix="${DEPS_PREFIX}/curl" \
+            --disable-shared \
+            --enable-static \
+            --with-openssl="${DEPS_PREFIX}/openssl" \
+            --without-libpsl \
+            --without-zstd \
+            --without-brotli \
+            CC="clang -arch ${ARCH}" \
+            CFLAGS="-arch ${ARCH} -O2 -std=gnu17" \
+            LDFLAGS="-arch ${ARCH} -L${DEPS_PREFIX}/openssl/lib"
+          make -j"${NCPU}"
+          make install
+          cd "${GITHUB_WORKSPACE}"
+
+          # 4. libzip statica per ${ARCH}
+          cd work/libzip-src
+          ./configure \
+            --prefix="${DEPS_PREFIX}/libzip" \
+            --disable-shared \
+            --enable-static \
+            --disable-bzip2 \
+            --disable-lzma \
+            --disable-zstd \
+            CC="clang -arch ${ARCH}" \
+            CFLAGS="-arch ${ARCH} -O2 -std=gnu17" \
+            LDFLAGS="-arch ${ARCH}"
+          make -j"${NCPU}"
+          make install
+          cd "${GITHUB_WORKSPACE}"
+
+          # 5. ICU4C per ${ARCH}
+          cd work/icu-src/source
+          ./configure \
+            --prefix="${DEPS_PREFIX}/icu" \
+            --disable-shared \
+            --enable-static \
+            --disable-tests \
+            --disable-samples \
+            CC="clang -arch ${ARCH}" \
+            CXX="clang++ -arch ${ARCH}" \
+            CFLAGS="-arch ${ARCH} -O2 -std=gnu17" \
+            CXXFLAGS="-arch ${ARCH} -O2 -std=gnu++17" \
+            LDFLAGS="-arch ${ARCH}"
+          make -j"${NCPU}"
+          make install
+          cd "${GITHUB_WORKSPACE}"
+
+          # 6. PHP per ${ARCH}
           SDK_ROOT="$(xcrun --show-sdk-path)"
           cd work/php-src
-          export PKG_CONFIG_PATH="${DEPS_PREFIX}/openssl/lib/pkgconfig:${DEPS_PREFIX}/onig/lib/pkgconfig"
-          export CPPFLAGS="-arch ${ARCH} -O2 -I${DEPS_PREFIX}/openssl/include -I${DEPS_PREFIX}/onig/include"
-          export CFLAGS="-arch ${ARCH} -O2"
-          export LDFLAGS="-arch ${ARCH} -L${DEPS_PREFIX}/openssl/lib -L${DEPS_PREFIX}/onig/lib"
+          export PKG_CONFIG_PATH="${DEPS_PREFIX}/openssl/lib/pkgconfig:${DEPS_PREFIX}/onig/lib/pkgconfig:${DEPS_PREFIX}/curl/lib/pkgconfig:${DEPS_PREFIX}/libzip/lib/pkgconfig:${DEPS_PREFIX}/icu/lib/pkgconfig"
+          export CPPFLAGS="-arch ${ARCH} -O2 -I${DEPS_PREFIX}/openssl/include -I${DEPS_PREFIX}/onig/include -I${DEPS_PREFIX}/curl/include -I${DEPS_PREFIX}/libzip/include -I${DEPS_PREFIX}/icu/include"
+          export CFLAGS="-arch ${ARCH} -O2 -std=gnu17"
+          export CXXFLAGS="-arch ${ARCH} -O2 -std=gnu++17"
+          export LDFLAGS="-arch ${ARCH} -L${DEPS_PREFIX}/openssl/lib -L${DEPS_PREFIX}/onig/lib -L${DEPS_PREFIX}/curl/lib -L${DEPS_PREFIX}/libzip/lib -L${DEPS_PREFIX}/icu/lib"
 
           ./configure \
             --prefix="${INSTALL_PREFIX}" \
             --with-iconv="${SDK_ROOT}/usr" \
             --enable-fpm \
             --enable-mbstring \
+            --with-curl \
+            --with-zip \
+            --enable-intl \
             --enable-pdo \
             --with-pdo-sqlite \
             --with-sqlite3 \
