@@ -144,20 +144,18 @@ jobs:
           make install
           cd "${GITHUB_WORKSPACE}"
 
-          # 4. libzip statica per ${ARCH}
+          # 4. libzip statica (via CMake) per ${ARCH}
           cd work/libzip-src
-          ./configure \
-            --prefix="${DEPS_PREFIX}/libzip" \
-            --disable-shared \
-            --enable-static \
-            --disable-bzip2 \
-            --disable-lzma \
-            --disable-zstd \
-            CC="clang -arch ${ARCH}" \
-            CFLAGS="-arch ${ARCH} -O2 -std=gnu17" \
-            LDFLAGS="-arch ${ARCH}"
-          make -j"${NCPU}"
-          make install
+          cmake -S . -B build \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DCMAKE_INSTALL_PREFIX="${DEPS_PREFIX}/libzip" \
+            -DCMAKE_OSX_ARCHITECTURES="${ARCH}" \
+            -DCMAKE_C_FLAGS="-O2 -std=gnu17" \
+            -DENABLE_BZIP2=OFF \
+            -DENABLE_LZMA=OFF \
+            -DENABLE_ZSTD=OFF
+          cmake --build build -j"${NCPU}"
+          cmake --install build
           cd "${GITHUB_WORKSPACE}"
 
           # 5. ICU4C per ${ARCH}
