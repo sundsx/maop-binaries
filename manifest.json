@@ -1,6 +1,36 @@
 {
   "schema_version": 1,
-  "generated_at": "",
+  "generated_at": "2026-12-17T10:01:58Z",
   "base_install_dir": "~/Library/Application Support/MAOP/services",
-  "services": {}
+  "services": {
+    "nodejs": {
+      "type": "runtime",
+      "default_port": 3000,
+      "releases": [
+        {
+          "version": "22.12.0",
+          "channel": "lts",
+          "lts": true,
+          "min_macos": "13.0",
+          "binaries": {
+            "node": "bin/node",
+            "npm": "bin/npm",
+            "npx": "bin/npx"
+          },
+          "archs": {
+            "arm64": {
+              "url": "https://github.com/sundsx/maop-binaries/releases/download/nodejs-v22.12.0/nodejs-22.12.0-macos-arm64.tar.gz",
+              "sha256": "fe089acf31bd3a12d2b5060b0ca1195eef825949fd8b7865bacf2bdc10dd4f00",
+              "size_bytes": 48817457
+            },
+            "x86_64": {
+              "url": "https://github.com/sundsx/maop-binaries/releases/download/nodejs-v22.12.0/nodejs-22.12.0-macos-x86_64.tar.gz",
+              "sha256": "dc98926eaa737674255d6608025086c4b48d3f94d5bda3690892e4f60dac285e",
+              "size_bytes": 49570175
+            }
+          }
+        }
+      ]
+    }
+  }
 }
