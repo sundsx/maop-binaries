@@ -183,8 +183,9 @@ jobs:
           export CFLAGS="-arch ${ARCH} -O2 -std=gnu17"
           export CXXFLAGS="-arch ${ARCH} -O2 -std=gnu++17"
           export LDFLAGS="-arch ${ARCH} -L${DEPS_PREFIX}/openssl/lib -L${DEPS_PREFIX}/onig/lib -L${DEPS_PREFIX}/curl/lib -L${DEPS_PREFIX}/libzip/lib -L${DEPS_PREFIX}/icu/lib"
-          export LIBS="-lz"
-          
+          CURL_STATIC_LIBS="$(pkg-config --static --libs libcurl 2>/dev/null || true)"
+          export LIBS="${CURL_STATIC_LIBS} -lssl -lcrypto -lz -Wl,-framework,Security -Wl,-framework,CoreFoundation"
+
           if ! ./configure \
             --prefix="${INSTALL_PREFIX}" \
             --with-iconv="${SDK_ROOT}/usr" \
