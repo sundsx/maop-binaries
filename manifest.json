@@ -1,1 +1,6 @@
-
+{
+  "schema_version": 1,
+  "generated_at": "",
+  "base_install_dir": "~/Library/Application Support/MAOP/services",
+  "services": {}
+}
