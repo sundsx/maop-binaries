@@ -40,6 +40,7 @@ jobs:
           VER="${{ inputs.nginx_version }}"
           ARCH="${{ matrix.arch }}"
           PCRE2_VER="10.44"
+          OPENSSL_VER="3.4.0"
 
           NGINX_TAR="nginx-${VER}.tar.gz"
           NGINX_URL="https://nginx.org/download/${NGINX_TAR}"
@@ -47,15 +48,19 @@ jobs:
           PCRE2_TAR="pcre2-${PCRE2_VER}.tar.gz"
           PCRE2_URL="https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VER}/${PCRE2_TAR}"
 
-          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          OPENSSL_TAR="openssl-${OPENSSL_VER}.tar.gz"
+          OPENSSL_URL="https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/${OPENSSL_TAR}"
 
-          mkdir -p work/src work/pcre2-src work/install work/staging
+          mkdir -p work/src work/pcre2-src work/openssl-src work/install work/staging
 
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$NGINX_URL" -o "work/${NGINX_TAR}"
           tar -xzf "work/${NGINX_TAR}" -C work/src --strip-components=1
 
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$PCRE2_URL" -o "work/${PCRE2_TAR}"
           tar -xzf "work/${PCRE2_TAR}" -C work/pcre2-src --strip-components=1
+
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$OPENSSL_URL" -o "work/${OPENSSL_TAR}"
+          tar -xzf "work/${OPENSSL_TAR}" -C work/openssl-src --strip-components=1
 
           cd work/src
           ./configure \
@@ -65,8 +70,9 @@ jobs:
             --with-http_realip_module \
             --with-http_gzip_static_module \
             --with-pcre="${GITHUB_WORKSPACE}/work/pcre2-src" \
-            --with-cc-opt="-arch ${ARCH} -O2 -Wno-unterminated-string-initialization -I${OPENSSL_PREFIX}/include" \
-            --with-ld-opt="-arch ${ARCH} -L${OPENSSL_PREFIX}/lib"
+            --with-openssl="${GITHUB_WORKSPACE}/work/openssl-src" \
+            --with-cc-opt="-arch ${ARCH} -O2 -Wno-unterminated-string-initialization" \
+            --with-ld-opt="-arch ${ARCH}"
 
           make -j"$(sysctl -n hw.ncpu)"
           make install
