@@ -51,8 +51,8 @@ jobs:
           tar -xzf "work/${SRC_TAR}" -C work/src --strip-components=1
 
           cd work/src
-          CFLAGS="-arch ${ARCH} -O2 -I${OPENSSL_PREFIX}/include -I${PCRE_PREFIX}/include -I${ZLIB_PREFIX}/include"
-          LDFLAGS="-arch ${ARCH} -L${OPENSSL_PREFIX}/lib -L${PCRE_PREFIX}/lib -L${ZLIB_PREFIX}/lib"
+          CFLAGS="-arch ${ARCH} -O2 -Wno-unterminated-string-initialization -I${OPENSSL_PREFIX}/include -I${PCRE_PREFIX}/include"
+          LDFLAGS="-arch ${ARCH} -L${OPENSSL_PREFIX}/lib -L${PCRE_PREFIX}/lib"
 
           ./configure \
             --prefix="${GITHUB_WORKSPACE}/work/install" \
