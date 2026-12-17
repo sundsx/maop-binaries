@@ -4,16 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       php_version:
-        description: "Versione PHP (es. 8.4.4 o 8.3.16)"
+        description: "Versione PHP (es. 8.4.28 oppure 8.3.37)"
         required: true
-        default: "8.4.4"
+        default: "8.4.28"
         type: string
       min_macos:
         description: "Versione minima macOS"
         required: false
         default: "13.0"
         type: string
-
 permissions:
   contents: write
 
