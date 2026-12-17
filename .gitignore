@@ -1,1 +1,10 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
 
+# Cartelle e archivi di build/lavoro
+work/
+staging/
+*.tar.gz
