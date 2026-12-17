@@ -1,0 +1,176 @@
+name: Build Node.js (arm64 + x86_64) & Update Manifest
+
+on:
+  workflow_dispatch:
+    inputs:
+      node_version:
+        description: "Versione Node.js (es. 22.12.0)"
+        required: true
+        default: "22.12.0"
+      lts:
+        description: "È una versione LTS?"
+        type: boolean
+        default: true
+
+jobs:
+  build-and-release:
+    runs-on: macos-latest
+    env:
+      PATH: /usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download, extract and repackage Node.js (${{ matrix.arch }})
+        id: pkg
+        run: |
+          set -e
+          VER="${{ inputs.node_version }}"
+          ARCH="${{ matrix.arch }}"
+          SRC_TAR="node-v${VER}-darwin-${ARCH}.tar.gz"
+          SRC_URL="https://nodejs.org/dist/v${VER}/${SRC_TAR}"
+
+          mkdir -p work/staging
+          curl -fsSL "$SRC_URL" -o "work/${SRC_TAR}"
+          tar -xzf "work/${SRC_TAR}" -C work/staging --strip-components=1
+
+          OUT_TAR="nodejs-${VER}-macos-${ARCH}.tar.gz"
+          tar -czf "work/${OUT_TAR}" -C work/staging .
+
+          SIZE_BYTES=$(/usr/bin/stat -f%z "work/${OUT_TAR}")
+          SHA256=$(/usr/bin/shasum -a 256 "work/${OUT_TAR}" | /usr/bin/awk '{print $1}')
+          TAG="nodejs-v${VER}"
+          RELEASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${OUT_TAR}"
+
+          cat <<EOF > "work/meta-${ARCH}.json"
+          {
+            "arch": "${ARCH}",
+            "url": "${RELEASE_URL}",
+            "sha256": "${SHA256}",
+            "size_bytes": ${SIZE_BYTES}
+          }
+          EOF
+
+          cat "work/meta-${ARCH}.json"
+
+          echo "out_tar=${OUT_TAR}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          name: Node.js ${{ inputs.node_version }}
+          files: work/${{ steps.pkg.outputs.out_tar }}
+          generate_release_notes: true
+
+      - name: Upload metadata artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: meta-nodejs-${{ matrix.arch }}
+          path: work/meta-${{ matrix.arch }}.json
+
+  update-manifest:
+    needs: build-and-release
+    runs-on: macos-latest
+    env:
+      PATH: /usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download metadata artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: meta-nodejs-*
+          path: work/meta-in
+          merge-multiple: true
+
+      - name: Update manifest.json
+        env:
+          NODE_VERSION: ${{ inputs.node_version }}
+          IS_LTS: ${{ inputs.lts }}
+        run: |
+          set -e
+          python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          ver = os.environ["NODE_VERSION"]
+          is_lts = os.environ["IS_LTS"].lower() == "true"
+          manifest_path = Path("manifest.json")
+
+          if manifest_path.exists():
+              manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          else:
+              manifest = {
+                  "schema_version": 1,
+                  "generated_at": "",
+                  "base_install_dir": "~/Library/Application Support/MAOP/services",
+                  "services": {}
+              }
+
+          services = manifest.setdefault("services", {})
+          nodejs_svc = services.setdefault("nodejs", {
+              "type": "runtime",
+              "default_port": 3000,
+              "releases": []
+          })
+
+          archs_data = {}
+          for arch in ("arm64", "x86_64"):
+              meta_file = Path(f"work/meta-in/meta-{arch}.json")
+              if meta_file.exists():
+                  meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                  archs_data[arch] = {
+                      "url": meta["url"],
+                      "sha256": meta["sha256"],
+                      "size_bytes": meta["size_bytes"]
+                  }
+
+          release_entry = {
+              "version": ver,
+              "channel": "lts" if is_lts else "stable",
+              "lts": is_lts,
+              "min_macos": "13.0",
+              "binaries": {
+                  "node": "bin/node",
+                  "npm": "bin/npm",
+                  "npx": "bin/npx"
+              },
+              "archs": archs_data
+          }
+
+          releases = nodejs_svc.setdefault("releases", [])
+          releases = [r for r in releases if r.get("version") != ver]
+          releases.insert(0, release_entry)
+          nodejs_svc["releases"] = releases
+
+          manifest["generated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          PY
+
+      - name: Commit and push manifest.json
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          if git diff --staged --quiet; then
+            echo "Nessuna modifica a manifest.json"
+          else
+            git commit -m "chore(manifest): add nodejs ${{ inputs.node_version }}"
+            git push
+          fi
