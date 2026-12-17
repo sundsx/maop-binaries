@@ -28,10 +28,10 @@ jobs:
         with:
           ref: main
 
-      - name: Install build dependencies (pcre2, zlib, openssl)
+      - name: Install build dependencies (openssl@3)
         run: |
           set -e
-          brew install pcre2 openssl@3 zlib
+          brew install openssl@3
 
       - name: Download, build and package Nginx (${{ matrix.arch }})
         id: pkg
@@ -39,18 +39,23 @@ jobs:
           set -e
           VER="${{ inputs.nginx_version }}"
           ARCH="${{ matrix.arch }}"
-          SRC_TAR="nginx-${VER}.tar.gz"
-          SRC_URL="https://nginx.org/download/${SRC_TAR}"
+          PCRE2_VER="10.44"
+
+          NGINX_TAR="nginx-${VER}.tar.gz"
+          NGINX_URL="https://nginx.org/download/${NGINX_TAR}"
+
+          PCRE2_TAR="pcre2-${PCRE2_VER}.tar.gz"
+          PCRE2_URL="https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VER}/${PCRE2_TAR}"
 
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
-          PCRE2_PREFIX="$(brew --prefix pcre2)"
 
-          PCRE2_CFLAGS="$(PKG_CONFIG_PATH="${PCRE2_PREFIX}/lib/pkgconfig" pkg-config --cflags libpcre2-8 2>/dev/null || echo "-I${PCRE2_PREFIX}/include")"
-          PCRE2_LIBS="$(PKG_CONFIG_PATH="${PCRE2_PREFIX}/lib/pkgconfig" pkg-config --libs libpcre2-8 2>/dev/null || echo "-L${PCRE2_PREFIX}/lib -lpcre2-8")"
+          mkdir -p work/src work/pcre2-src work/install work/staging
 
-          mkdir -p work/src work/install work/staging
-          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$SRC_URL" -o "work/${SRC_TAR}"
-          tar -xzf "work/${SRC_TAR}" -C work/src --strip-components=1
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$NGINX_URL" -o "work/${NGINX_TAR}"
+          tar -xzf "work/${NGINX_TAR}" -C work/src --strip-components=1
+
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$PCRE2_URL" -o "work/${PCRE2_TAR}"
+          tar -xzf "work/${PCRE2_TAR}" -C work/pcre2-src --strip-components=1
 
           cd work/src
           ./configure \
@@ -59,8 +64,9 @@ jobs:
             --with-http_v2_module \
             --with-http_realip_module \
             --with-http_gzip_static_module \
-            --with-cc-opt="-arch ${ARCH} -O2 -Wno-unterminated-string-initialization -I${OPENSSL_PREFIX}/include ${PCRE2_CFLAGS}" \
-            --with-ld-opt="-arch ${ARCH} -L${OPENSSL_PREFIX}/lib ${PCRE2_LIBS}"
+            --with-pcre="${GITHUB_WORKSPACE}/work/pcre2-src" \
+            --with-cc-opt="-arch ${ARCH} -O2 -Wno-unterminated-string-initialization -I${OPENSSL_PREFIX}/include" \
+            --with-ld-opt="-arch ${ARCH} -L${OPENSSL_PREFIX}/lib"
 
           make -j"$(sysctl -n hw.ncpu)"
           make install
