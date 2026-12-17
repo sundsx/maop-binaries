@@ -178,16 +178,14 @@ jobs:
           # 6. PHP per ${ARCH}
           SDK_ROOT="$(xcrun --show-sdk-path)"
           cd work/php-src
-          export PKG_CONFIG="pkg-config"
           export PKG_CONFIG_PATH="${DEPS_PREFIX}/openssl/lib/pkgconfig:${DEPS_PREFIX}/onig/lib/pkgconfig:${DEPS_PREFIX}/curl/lib/pkgconfig:${DEPS_PREFIX}/libzip/lib/pkgconfig:${DEPS_PREFIX}/icu/lib/pkgconfig"
           export CPPFLAGS="-arch ${ARCH} -O2 -I${DEPS_PREFIX}/openssl/include -I${DEPS_PREFIX}/onig/include -I${DEPS_PREFIX}/curl/include -I${DEPS_PREFIX}/libzip/include -I${DEPS_PREFIX}/icu/include"
           export CFLAGS="-arch ${ARCH} -O2 -std=gnu17"
           export CXXFLAGS="-arch ${ARCH} -O2 -std=gnu++17"
           export LDFLAGS="-arch ${ARCH} -L${DEPS_PREFIX}/openssl/lib -L${DEPS_PREFIX}/onig/lib -L${DEPS_PREFIX}/curl/lib -L${DEPS_PREFIX}/libzip/lib -L${DEPS_PREFIX}/icu/lib"
-          CURL_STATIC_LIBS="$(pkg-config --static --libs libcurl 2>/dev/null || true)"
-          export LIBS="${CURL_STATIC_LIBS} -lssl -lcrypto -lz -Wl,-framework,Security -Wl,-framework,CoreFoundation"
-
-          ./configure \
+          export LIBS="-lz"
+          
+          if ! ./configure \
             --prefix="${INSTALL_PREFIX}" \
             --with-iconv="${SDK_ROOT}/usr" \
             --enable-fpm \
@@ -204,7 +202,11 @@ jobs:
             --with-openssl \
             --enable-bcmath \
             --enable-sockets \
-            --with-zlib
+            --with-zlib; then
+            echo "=== ULTIME RIGHE DI config.log ==="
+            tail -n 35 config.log
+            exit 1
+            fi
 
           make -j"${NCPU}"
           make install
