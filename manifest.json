@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-17T10:01:58Z",
+  "generated_at": "2026-12-17T11:44:44Z",
   "base_install_dir": "~/Library/Application Support/MAOP/services",
   "services": {
     "nodejs": {
@@ -27,6 +27,33 @@
               "url": "https://github.com/sundsx/maop-binaries/releases/download/nodejs-v22.12.0/nodejs-22.12.0-macos-x86_64.tar.gz",
               "sha256": "dc98926eaa737674255d6608025086c4b48d3f94d5bda3690892e4f60dac285e",
               "size_bytes": 49570175
+            }
+          }
+        }
+      ]
+    },
+    "nginx": {
+      "type": "webserver",
+      "default_port": 80,
+      "releases": [
+        {
+          "version": "1.26.2",
+          "channel": "lts",
+          "lts": true,
+          "min_macos": "13.0",
+          "binaries": {
+            "daemon": "sbin/nginx"
+          },
+          "archs": {
+            "arm64": {
+              "url": "https://github.com/sundsx/maop-binaries/releases/download/nginx-v1.26.2/nginx-1.26.2-macos-arm64.tar.gz",
+              "sha256": "f54add33cade66eb091c38602dbcbe094eeaf4c4182d9dec6291799a4e774ba8",
+              "size_bytes": 2901219
+            },
+            "x86_64": {
+              "url": "https://github.com/sundsx/maop-binaries/releases/download/nginx-v1.26.2/nginx-1.26.2-macos-x86_64.tar.gz",
+              "sha256": "2a11717936490ef7845ffd027912e8f586374f66b402b6ce462e1caab64eaf2e",
+              "size_bytes": 2629239
             }
           }
         }
