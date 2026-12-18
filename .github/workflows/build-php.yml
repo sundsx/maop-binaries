@@ -26,7 +26,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-14
+            runner: macos-15
             openssl_target: darwin64-arm64-cc
           # runner Intel nativo (macos-13 è stato dismesso)
           - arch: x86_64
