@@ -195,7 +195,7 @@ jobs:
 
           if ! ./configure \
             --prefix="${INSTALL_PREFIX}" \
-            --with-iconv \
+            --with-iconv="${SDK_ROOT}/usr" \
             --enable-fpm \
             --enable-mbstring \
             --with-curl \
