@@ -59,7 +59,7 @@ jobs:
 
       - name: Cache dipendenze statiche
         id: deps-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: work/deps
           key: deps-${{ matrix.arch }}-macos${{ inputs.min_macos }}-ssl${{ env.OPENSSL_VER }}-curl${{ env.CURL_VER }}-icu${{ env.ICU_VER }}-zip${{ env.LIBZIP_VER }}-onig${{ env.ONIG_VER }}-r${{ env.CACHE_REV }}
@@ -149,6 +149,13 @@ jobs:
           make -j"${NCPU}"
           make install
 
+      - name: Salva cache dipendenze
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work/deps
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
+
       - name: Download e build PHP
         run: |
           set -euo pipefail
@@ -183,7 +190,8 @@ jobs:
           export CFLAGS="-O2 -std=gnu17 -mmacosx-version-min=${MIN_MACOS}"
           export CXXFLAGS="-O2 -std=gnu++17 -mmacosx-version-min=${MIN_MACOS}"
           export LDFLAGS="-mmacosx-version-min=${MIN_MACOS} -L${DEPS_PREFIX}/openssl/lib -L${DEPS_PREFIX}/onig/lib -L${DEPS_PREFIX}/curl/lib -L${DEPS_PREFIX}/libzip/lib -L${DEPS_PREFIX}/icu/lib"
-          export LIBS="-lz -lc++"
+          # i framework vanno in LIBS: PHP scarta "-framework" da CURL_LIBS nel test di link
+          export LIBS="-lz -lc++ -framework CoreFoundation -framework SystemConfiguration -framework Security"
 
           if ! ./configure \
             --prefix="${INSTALL_PREFIX}" \
