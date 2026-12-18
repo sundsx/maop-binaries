@@ -65,13 +65,13 @@
       "binaries": {
         "arm64": {
           "url": "https://github.com/sundsx/maop-binaries/releases/download/php-v8.4.28/php-8.4.28-macos-arm64.tar.gz",
-          "sha256": "0dce5c544f28596ac1d1d239e3832ed104cc1706eef1dd3d59676767119fdb8c",
-          "size_bytes": 14241166
+          "sha256": "7c615692a5ede7f26b63842526d07c36d05fb8bf255bd2c20ab241ece022f596",
+          "size_bytes": 43922134
         },
         "x86_64": {
           "url": "https://github.com/sundsx/maop-binaries/releases/download/php-v8.4.28/php-8.4.28-macos-x86_64.tar.gz",
-          "sha256": "a03ca5eaafa54e5f8aa4a16906b57054abdb5dbbdb5f83351930d13dd54f608d",
-          "size_bytes": 13780806
+          "sha256": "59510a0bccc714a26b5ccd1b184dffbd1ff3d705ab7040c6384e7a8c87c17f2f",
+          "size_bytes": 43201965
         }
       }
     }
