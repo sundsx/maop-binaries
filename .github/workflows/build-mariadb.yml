@@ -1,0 +1,246 @@
+name: Build MariaDB (arm64 + optional x86_64) & Update Manifest
+
+on:
+  workflow_dispatch:
+    inputs:
+      mariadb_version:
+        description: "Versione MariaDB (es. 12.3.2 oppure 11.8.x)"
+        required: true
+        default: "12.3.2"
+        type: string
+      min_macos:
+        description: "Versione minima macOS per arm64 (x86_64 usa sempre 16.0)"
+        required: false
+        default: "13.0"
+        type: string
+      build_x86_64:
+        description: "Compila anche x86_64 (opzionale / legacy)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        run: |
+          if [ "${{ inputs.build_x86_64 }}" = "true" ]; then
+            echo 'matrix=["arm64","x86_64"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix=["arm64"]' >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-release:
+    name: Build MariaDB (${{ matrix.arch }})
+    needs: plan
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJson(needs.plan.outputs.matrix) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          set -e
+          brew install cmake ninja bison pkg-config
+
+      - name: Resolve macOS deployment target
+        id: target
+        run: |
+          ARCH="${{ matrix.arch }}"
+          if [ "$ARCH" = "x86_64" ]; then
+            echo "macos_target=16.0" >> "$GITHUB_OUTPUT"
+            echo "openssl_target=darwin64-x86_64-cc" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos_target=${{ inputs.min_macos }}" >> "$GITHUB_OUTPUT"
+            echo "openssl_target=darwin64-arm64-cc" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache static OpenSSL dep
+        uses: actions/cache@v4
+        with:
+          path: work/deps/openssl
+          key: mariadb-openssl-3.4.0-${{ matrix.arch }}-macos${{ steps.target.outputs.macos_target }}-v1
+
+      - name: Download, build and package MariaDB (${{ matrix.arch }})
+        id: pkg
+        run: |
+          set -e
+          VER="${{ inputs.mariadb_version }}"
+          ARCH="${{ matrix.arch }}"
+          MACOS_TARGET="${{ steps.target.outputs.macos_target }}"
+          OPENSSL_TARGET="${{ steps.target.outputs.openssl_target }}"
+          NCPU="$(sysctl -n hw.ncpu)"
+          WORKSPACE="${GITHUB_WORKSPACE}"
+          DEPS_PREFIX="${WORKSPACE}/work/deps"
+          INSTALL_PREFIX="${WORKSPACE}/work/install"
+
+          mkdir -p work/src work/mariadb-build "$DEPS_PREFIX" "$INSTALL_PREFIX" work/staging
+
+          OPENSSL_VER="3.4.0"
+          if [ ! -f "${DEPS_PREFIX}/openssl/lib/libcrypto.a" ]; then
+            mkdir -p work/openssl-src
+            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+              "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/openssl-${OPENSSL_VER}.tar.gz" \
+              -o "work/openssl-${OPENSSL_VER}.tar.gz"
+            tar -xzf "work/openssl-${OPENSSL_VER}.tar.gz" -C work/openssl-src --strip-components=1
+            cd work/openssl-src
+            ./Configure "${OPENSSL_TARGET}" \
+              --prefix="${DEPS_PREFIX}/openssl" \
+              --openssldir="${DEPS_PREFIX}/openssl/ssl" \
+              no-shared no-tests
+            make -j"${NCPU}" build_sw
+            make install_sw
+            cd "${WORKSPACE}"
+          fi
+
+          MDB_TAR="mariadb-${VER}.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://archive.mariadb.org/mariadb-${VER}/source/${MDB_TAR}" \
+            -o "work/${MDB_TAR}"
+          tar -xzf "work/${MDB_TAR}" -C work/src --strip-components=1
+
+          cd work/mariadb-build
+          cmake "${WORKSPACE}/work/src" \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
+            -DCMAKE_OSX_ARCHITECTURES="${ARCH}" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOS_TARGET}" \
+            -DOPENSSL_ROOT_DIR="${DEPS_PREFIX}/openssl" \
+            -DWITH_SSL=system \
+            -DWITH_UNIT_TESTS=OFF \
+            -DPLUGIN_ROCKSDB=NO \
+            -DPLUGIN_MROONGA=NO \
+            -DPLUGIN_TOKUDB=NO \
+            -DPLUGIN_CONNECT=NO \
+            -DPLUGIN_SPIDER=NO
+
+          ninja -j"${NCPU}"
+          ninja install
+          cd "${WORKSPACE}"
+
+          mkdir -p work/staging/bin work/staging/sbin work/staging/share
+          for bin in mariadbd mariadb mariadb-install-db mariadb-admin mariadb-dump; do
+            if [ -f "work/install/bin/${bin}" ]; then
+              cp "work/install/bin/${bin}" "work/staging/bin/${bin}"
+              chmod +x "work/staging/bin/${bin}"
+            fi
+          done
+          cp -R work/install/share/english work/staging/share/ 2>/dev/null || true
+
+          echo "=== VERIFICA BINARI (${ARCH}, macOS >= ${MACOS_TARGET}) ==="
+          file work/staging/bin/*
+          otool -L work/staging/bin/mariadbd || true
+
+          OUT_TAR="mariadb-${VER}-macos-${ARCH}.tar.gz"
+          tar -czf "work/${OUT_TAR}" -C work/staging .
+
+          SIZE_BYTES=$(/usr/bin/stat -f%z "work/${OUT_TAR}")
+          SHA256=$(/usr/bin/shasum -a 256 "work/${OUT_TAR}" | /usr/bin/awk '{print $1}')
+          TAG="mariadb-v${VER}"
+          RELEASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${OUT_TAR}"
+
+          cat <<EOF > "work/meta-${ARCH}.json"
+          {
+            "arch": "${ARCH}",
+            "min_macos": "${MACOS_TARGET}",
+            "url": "${RELEASE_URL}",
+            "sha256": "${SHA256}",
+            "size_bytes": ${SIZE_BYTES}
+          }
+          EOF
+
+          echo "out_tar=${OUT_TAR}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build metadata artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mariadb-meta-${{ matrix.arch }}
+          path: work/meta-${{ matrix.arch }}.json
+
+      - name: Publish Release Asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          name: MariaDB ${{ inputs.mariadb_version }} (macOS)
+          files: work/${{ steps.pkg.outputs.out_tar }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  update-manifest:
+    name: Update manifest.json
+    needs: build-and-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download metadata artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mariadb-meta-*
+          path: work/artifacts
+
+      - name: Update manifest.json
+        env:
+          MDB_VER: ${{ inputs.mariadb_version }}
+          MIN_MACOS: ${{ inputs.min_macos }}
+        run: |
+          set -e
+          python3 - <<'PY'
+          import glob, json, os
+
+          manifest_path = "manifest.json"
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  manifest = json.load(f)
+          else:
+              manifest = {"services": {}}
+
+          manifest.setdefault("services", {})
+          entry = manifest["services"].get("mariadb", {"version": "", "min_macos": "", "binaries": {}})
+          entry["version"] = os.environ["MDB_VER"]
+          entry["min_macos"] = os.environ["MIN_MACOS"]
+          entry.setdefault("binaries", {})
+
+          for meta_file in sorted(glob.glob("work/artifacts/**/meta-*.json", recursive=True)):
+              with open(meta_file, "r", encoding="utf-8") as f:
+                  meta = json.load(f)
+              entry["binaries"][meta["arch"]] = {
+                  "min_macos": meta.get("min_macos", os.environ["MIN_MACOS"]),
+                  "url": meta["url"],
+                  "sha256": meta["sha256"],
+                  "size_bytes": meta["size_bytes"],
+              }
+
+          manifest["services"]["mariadb"] = entry
+
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2, ensure_ascii=False)
+              f.write("\n")
+          PY
+
+      - name: Commit and push manifest.json
+        run: |
+          set -e
+          if git diff --quiet manifest.json; then
+            echo "manifest.json invariato"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          git commit -m "chore(manifest): update mariadb to ${{ inputs.mariadb_version }}"
+          git push
