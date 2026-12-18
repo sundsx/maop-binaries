@@ -85,7 +85,7 @@ jobs:
           DEPS_PREFIX="${WORKSPACE}/work/deps"
           INSTALL_PREFIX="${WORKSPACE}/work/install"
 
-          mkdir -p work/src work/mariadb-build "$DEPS_PREFIX" "$INSTALL_PREFIX" work/staging
+          mkdir -p work/src work/mariadb-build work/logs "$DEPS_PREFIX" "$INSTALL_PREFIX" work/staging
 
           OPENSSL_VER="3.4.0"
           if [ ! -f "${DEPS_PREFIX}/openssl/lib/libcrypto.a" ]; then
@@ -111,6 +111,7 @@ jobs:
           tar -xzf "work/${MDB_TAR}" -C work/src --strip-components=1
 
           cd work/mariadb-build
+          set -o pipefail
           cmake "${WORKSPACE}/work/src" \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -118,16 +119,25 @@ jobs:
             -DCMAKE_OSX_ARCHITECTURES="${ARCH}" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOS_TARGET}" \
             -DOPENSSL_ROOT_DIR="${DEPS_PREFIX}/openssl" \
+            -DOPENSSL_INCLUDE_DIR="${DEPS_PREFIX}/openssl/include" \
             -DWITH_SSL=system \
             -DWITH_UNIT_TESTS=OFF \
             -DPLUGIN_ROCKSDB=NO \
             -DPLUGIN_MROONGA=NO \
             -DPLUGIN_TOKUDB=NO \
             -DPLUGIN_CONNECT=NO \
-            -DPLUGIN_SPIDER=NO
+            -DPLUGIN_SPIDER=NO \
+            2>&1 | tee "${WORKSPACE}/work/logs/cmake-configure.log"
 
-          ninja -j"${NCPU}"
-          ninja install
+          if ! ninja -j"${NCPU}" -v 2>&1 | tee "${WORKSPACE}/work/logs/ninja-build.log"; then
+            echo "=== ESTRATTO ERRORI NINJA ==="
+            grep -n -C 8 -iE "error:|failed:|undefined symbol|ld:|clang:|ninja: build stopped" "${WORKSPACE}/work/logs/ninja-build.log" | tail -n 80 || tail -n 80 "${WORKSPACE}/work/logs/ninja-build.log"
+            exit 1
+          fi
+
+          ninja install 2>&1 | tee "${WORKSPACE}/work/logs/ninja-install.log"
+          cp -f CMakeCache.txt "${WORKSPACE}/work/logs/" 2>/dev/null || true
+          find . -maxdepth 3 -name "CMakeError.log" -exec cp -f {} "${WORKSPACE}/work/logs/" \; 2>/dev/null || true
           cd "${WORKSPACE}"
 
           mkdir -p work/staging/bin work/staging/sbin work/staging/share
