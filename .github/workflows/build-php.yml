@@ -213,8 +213,14 @@ jobs:
             --enable-sockets \
             --with-zlib; then
             echo "=== ULTIME RIGHE DI config.log ==="
-            tail -n 35 config.log
-            exit 1
+            if ! ./configure ... ; then
+              echo "=== SEZIONE libcurl in config.log ==="
+              grep -n "checking for libcurl" config.log | head
+              LINE=$(grep -n "checking for libcurl" config.log | head -1 | cut -d: -f1)
+              sed -n "${LINE},$((LINE+80))p" config.log
+              echo "=== ERRORI DI LINK ==="
+              grep -n -B3 -A8 "Undefined symbols\|ld: \|building for macOS" config.log | tail -n 80
+              exit 1
             fi
 
           make -j"${NCPU}"
@@ -257,6 +263,13 @@ jobs:
         with:
           name: php-meta-${{ matrix.arch }}
           path: work/meta-${{ matrix.arch }}.json
+
+      - name: Upload config.log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: config-log-${{ matrix.arch }}
+          path: work/php-src/config.log
 
       - name: Publish Release Asset
         uses: softprops/action-gh-release@v2
