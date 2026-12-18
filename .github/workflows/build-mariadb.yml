@@ -110,6 +110,13 @@ jobs:
             -o "work/${MDB_TAR}"
           tar -xzf "work/${MDB_TAR}" -C work/src --strip-components=1
 
+          export DEVELOPER_DIR="/Applications/Xcode_26.6.app/Contents/Developer"
+          SDK_PATH="$(xcrun --show-sdk-path)"
+          export SDKROOT="$SDK_PATH"
+          
+          # Verifica che non ci siano -I verso SDK/usr/include nell'ambiente
+          env | grep -iE 'flags|sdk|cpath|include' || true
+          
           rm -rf "${WORKSPACE}/work/mariadb-build"
           mkdir -p "${WORKSPACE}/work/mariadb-build"
           cd "${WORKSPACE}/work/mariadb-build"
@@ -121,7 +128,9 @@ jobs:
           cmake "${WORKSPACE}/work/src" \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
+            -DCMAKE_C_COMPILER="$(xcrun --find clang)" \
+            -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" \
+            -DCMAKE_OSX_SYSROOT="${SDK_PATH}" \
             -DCMAKE_OSX_ARCHITECTURES="${ARCH}" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOS_TARGET}" \
             -DCMAKE_OSX_SYSROOT="${SDK_PATH}" \
