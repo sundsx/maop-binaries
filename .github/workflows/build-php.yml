@@ -13,190 +13,181 @@ on:
         required: false
         default: "13.0"
         type: string
+
 permissions:
   contents: write
 
 jobs:
   build-and-release:
     name: Build PHP (${{ matrix.arch }})
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, x86_64]
+        include:
+          - arch: arm64
+            runner: macos-14
+            openssl_target: darwin64-arm64-cc
+          # runner Intel nativo (macos-13 è stato dismesso)
+          - arch: x86_64
+            runner: macos-15-intel
+            openssl_target: darwin64-x86_64-cc
+
+    env:
+      VER: ${{ inputs.php_version }}
+      MIN_MACOS: ${{ inputs.min_macos }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ inputs.min_macos }}
+      ARCH: ${{ matrix.arch }}
+      OPENSSL_TARGET: ${{ matrix.openssl_target }}
+      OPENSSL_VER: "3.4.0"
+      ONIG_VER: "6.9.9"
+      CURL_VER: "8.11.1"
+      LIBZIP_VER: "1.11.2"
+      ICU_VER: "76.1"
+      CACHE_REV: "1"
+      DEPS_PREFIX: ${{ github.workspace }}/work/deps
+      INSTALL_PREFIX: ${{ github.workspace }}/work/install
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build dependencies (pkg-config, bison, re2c, autoconf)
+      - name: Install build tools
         run: |
-          set -e
-          brew install pkg-config bison re2c autoconf
+          set -euo pipefail
+          brew install pkg-config bison re2c autoconf cmake
 
-      - name: Download, build and package PHP (${{ matrix.arch }})
-        id: pkg
+      - name: Cache dipendenze statiche
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: work/deps
+          key: deps-${{ matrix.arch }}-macos${{ inputs.min_macos }}-ssl${{ env.OPENSSL_VER }}-curl${{ env.CURL_VER }}-icu${{ env.ICU_VER }}-zip${{ env.LIBZIP_VER }}-onig${{ env.ONIG_VER }}-r${{ env.CACHE_REV }}
+
+      - name: Build dipendenze (solo se non in cache)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
-          set -e
-          VER="${{ inputs.php_version }}"
-          ARCH="${{ matrix.arch }}"
+          set -euo pipefail
           NCPU="$(sysctl -n hw.ncpu)"
+          mkdir -p work/src "$DEPS_PREFIX"
 
-          if [ "$ARCH" = "x86_64" ]; then
-            OPENSSL_TARGET="darwin64-x86_64-cc"
-          else
-            OPENSSL_TARGET="darwin64-arm64-cc"
-          fi
+          fetch() {
+            # $1 = nome, $2 = url
+            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$2" -o "work/$1.tgz"
+            mkdir -p "work/src/$1"
+            tar -xzf "work/$1.tgz" -C "work/src/$1" --strip-components=1
+          }
 
-          PHP_TAR="php-${VER}.tar.gz"
-          PHP_URL="https://www.php.net/distributions/${PHP_TAR}"
-
-          OPENSSL_VER="3.4.0"
-          OPENSSL_TAR="openssl-${OPENSSL_VER}.tar.gz"
-          OPENSSL_URL="https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/${OPENSSL_TAR}"
-
-          ONIG_VER="6.9.9"
-          ONIG_TAR="onig-${ONIG_VER}.tar.gz"
-          ONIG_URL="https://github.com/kkos/oniguruma/releases/download/v${ONIG_VER}/${ONIG_TAR}"
-
-          DEPS_PREFIX="${GITHUB_WORKSPACE}/work/deps"
-          INSTALL_PREFIX="${GITHUB_WORKSPACE}/work/install"
-
-          mkdir -p work/php-src work/openssl-src work/onig-src "$DEPS_PREFIX" "$INSTALL_PREFIX" work/staging
-
-          CURL_VER="8.11.1"
-          CURL_TAR="curl-${CURL_VER}.tar.gz"
-          CURL_URL="https://curl.se/download/${CURL_TAR}"
-
-          LIBZIP_VER="1.11.2"
-          LIBZIP_TAR="libzip-${LIBZIP_VER}.tar.gz"
-          LIBZIP_URL="https://libzip.org/download/${LIBZIP_TAR}"
-
-          ICU_VER="76.1"
           ICU_TAG="release-${ICU_VER//./-}"
-          ICU_TAR="icu4c-${ICU_VER//./_}-src.tgz"
-          ICU_URL="https://github.com/unicode-org/icu/releases/download/${ICU_TAG}/${ICU_TAR}"
+          ICU_FILE="icu4c-${ICU_VER//./_}-src.tgz"
 
-          DEPS_PREFIX="${GITHUB_WORKSPACE}/work/deps"
-          INSTALL_PREFIX="${GITHUB_WORKSPACE}/work/install"
+          fetch openssl "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/openssl-${OPENSSL_VER}.tar.gz"
+          fetch onig    "https://github.com/kkos/oniguruma/releases/download/v${ONIG_VER}/onig-${ONIG_VER}.tar.gz"
+          fetch curl    "https://curl.se/download/curl-${CURL_VER}.tar.gz"
+          fetch libzip  "https://libzip.org/download/libzip-${LIBZIP_VER}.tar.gz"
+          fetch icu     "https://github.com/unicode-org/icu/releases/download/${ICU_TAG}/${ICU_FILE}"
 
-          mkdir -p \
-            work/php-src work/openssl-src work/onig-src \
-            work/curl-src work/libzip-src work/icu-src \
-            "$DEPS_PREFIX" "$INSTALL_PREFIX" work/staging
+          export CC="clang"
+          export CXX="clang++"
+          export CFLAGS="-O2 -std=gnu17 -mmacosx-version-min=${MIN_MACOS}"
+          export CXXFLAGS="-O2 -std=gnu++17 -mmacosx-version-min=${MIN_MACOS}"
+          export LDFLAGS="-mmacosx-version-min=${MIN_MACOS}"
 
-          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$PHP_URL" -o "work/${PHP_TAR}"
-          tar -xzf "work/${PHP_TAR}" -C work/php-src --strip-components=1
-
-          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$OPENSSL_URL" -o "work/${OPENSSL_TAR}"
-          tar -xzf "work/${OPENSSL_TAR}" -C work/openssl-src --strip-components=1
-
-          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$ONIG_URL" -o "work/${ONIG_TAR}"
-          tar -xzf "work/${ONIG_TAR}" -C work/onig-src --strip-components=1
-
-          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$CURL_URL" -o "work/${CURL_TAR}"
-          tar -xzf "work/${CURL_TAR}" -C work/curl-src --strip-components=1
-
-          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$LIBZIP_URL" -o "work/${LIBZIP_TAR}"
-          tar -xzf "work/${LIBZIP_TAR}" -C work/libzip-src --strip-components=1
-
-          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "$ICU_URL" -o "work/${ICU_TAR}"
-          tar -xzf "work/${ICU_TAR}" -C work/icu-src --strip-components=1
-
-          # 1. OpenSSL per ${OPENSSL_TARGET}
-          cd work/openssl-src
+          echo "=== 1. OpenSSL (${OPENSSL_TARGET}) ==="
+          cd "${GITHUB_WORKSPACE}/work/src/openssl"
+          # openssldir=/etc/ssl: a runtime cerca i certificati CA in /etc/ssl/cert.pem (presente su macOS)
           ./Configure "${OPENSSL_TARGET}" \
             --prefix="${DEPS_PREFIX}/openssl" \
-            --openssldir="${DEPS_PREFIX}/openssl/ssl" \
-            no-shared \
-            no-tests
+            --openssldir=/etc/ssl \
+            --libdir=lib \
+            no-shared no-tests \
+            "-mmacosx-version-min=${MIN_MACOS}"
           make -j"${NCPU}" build_sw
           make install_sw
-          cd "${GITHUB_WORKSPACE}"
 
-          # 2. Oniguruma per ${ARCH}
-          cd work/onig-src
-          ./configure \
-            --prefix="${DEPS_PREFIX}/onig" \
-            --disable-shared \
-            --enable-static \
-            CC="clang -arch ${ARCH}" \
-            CFLAGS="-arch ${ARCH} -O2 -std=gnu17" \
-            LDFLAGS="-arch ${ARCH}"
+          echo "=== 2. Oniguruma ==="
+          cd "${GITHUB_WORKSPACE}/work/src/onig"
+          ./configure --prefix="${DEPS_PREFIX}/onig" --disable-shared --enable-static
           make -j"${NCPU}"
           make install
-          cd "${GITHUB_WORKSPACE}"
 
-          # 3. libcurl statica (con OpenSSL) per ${ARCH}
-          cd work/curl-src
+          echo "=== 3. libcurl statica ==="
+          cd "${GITHUB_WORKSPACE}/work/src/curl"
           ./configure \
             --prefix="${DEPS_PREFIX}/curl" \
-            --disable-shared \
-            --enable-static \
+            --disable-shared --enable-static \
             --with-openssl="${DEPS_PREFIX}/openssl" \
-            --without-libpsl \
-            --without-zstd \
-            --without-brotli \
-            --without-nghttp2 --without-libidn2 --without-librtmp --disable-ldap --disable-ldaps \
-            CC="clang -arch ${ARCH}" \
-            CFLAGS="-arch ${ARCH} -O2 -std=gnu17" \
-            LDFLAGS="-arch ${ARCH} -L${DEPS_PREFIX}/openssl/lib"
+            --with-ca-bundle=/etc/ssl/cert.pem \
+            --without-libpsl --without-zstd --without-brotli \
+            --without-nghttp2 --without-libidn2 --without-librtmp \
+            --disable-ldap --disable-ldaps \
+            --disable-manual
           make -j"${NCPU}"
           make install
-          cd "${GITHUB_WORKSPACE}"
 
-          # 4. libzip statica (via CMake) per ${ARCH}
-          cd work/libzip-src
+          echo "=== 4. libzip statica ==="
+          cd "${GITHUB_WORKSPACE}/work/src/libzip"
           cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
             -DCMAKE_INSTALL_PREFIX="${DEPS_PREFIX}/libzip" \
             -DCMAKE_OSX_ARCHITECTURES="${ARCH}" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="${MIN_MACOS}" \
             -DCMAKE_C_FLAGS="-O2 -std=gnu17" \
-            -DENABLE_BZIP2=OFF \
-            -DENABLE_LZMA=OFF \
-            -DENABLE_ZSTD=OFF
+            -DENABLE_BZIP2=OFF -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF \
+            -DENABLE_OPENSSL=OFF -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF -DENABLE_COMMONCRYPTO=OFF \
+            -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF
           cmake --build build -j"${NCPU}"
           cmake --install build
-          cd "${GITHUB_WORKSPACE}"
 
-          # 5. ICU4C per ${ARCH}
-          cd work/icu-src/source
+          echo "=== 5. ICU4C ==="
+          cd "${GITHUB_WORKSPACE}/work/src/icu/source"
           ./configure \
             --prefix="${DEPS_PREFIX}/icu" \
-            --disable-shared \
-            --enable-static \
-            --disable-tests \
-            --disable-samples \
-            CC="clang -arch ${ARCH}" \
-            CXX="clang++ -arch ${ARCH}" \
-            CFLAGS="-arch ${ARCH} -O2 -std=gnu17" \
-            CXXFLAGS="-arch ${ARCH} -O2 -std=gnu++17" \
-            LDFLAGS="-arch ${ARCH}"
+            --disable-shared --enable-static \
+            --disable-tests --disable-samples --disable-extras
           make -j"${NCPU}"
           make install
-          cd "${GITHUB_WORKSPACE}"
 
-          # 6. PHP per ${ARCH}
+      - name: Download e build PHP
+        run: |
+          set -euo pipefail
+          NCPU="$(sysctl -n hw.ncpu)"
           SDK_ROOT="$(xcrun --show-sdk-path)"
+
+          mkdir -p work/php-src "$INSTALL_PREFIX"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://www.php.net/distributions/php-${VER}.tar.gz" -o "work/php-${VER}.tar.gz"
+          tar -xzf "work/php-${VER}.tar.gz" -C work/php-src --strip-components=1
+
+          export PATH="$(brew --prefix bison)/bin:$PATH"
+
           cd work/php-src
-            # dipendenze di curl statico (OpenSSL, zlib, framework macOS)
-            export PKG_CONFIG="pkg-config --static"
-            export PKG_CONFIG_PATH="${DEPS_PREFIX}/openssl/lib/pkgconfig:${DEPS_PREFIX}/onig/lib/pkgconfig:${DEPS_PREFIX}/curl/lib/pkgconfig:${DEPS_PREFIX}/libzip/lib/pkgconfig:${DEPS_PREFIX}/icu/lib/pkgconfig"
-            
-            export CURL_CFLAGS="-I${DEPS_PREFIX}/curl/include"
-            export CURL_LIBS="-L${DEPS_PREFIX}/curl/lib -lcurl -L${DEPS_PREFIX}/openssl/lib -lssl -lcrypto -lz -framework CoreFoundation -framework SystemConfiguration -framework Security"
-            
-            export OPENSSL_CFLAGS="-I${DEPS_PREFIX}/openssl/include"
-            export OPENSSL_LIBS="-L${DEPS_PREFIX}/openssl/lib -lssl -lcrypto"
-            
-            export LIBZIP_CFLAGS="-I${DEPS_PREFIX}/libzip/include"
-            export LIBZIP_LIBS="-L${DEPS_PREFIX}/libzip/lib -lzip -lz"
-            
-            export LIBS="-lz -lc++"
-          
+
+          # pkg-config: dipendenze statiche (private libs incluse)
+          export PKG_CONFIG="pkg-config --static"
+          export PKG_CONFIG_PATH="${DEPS_PREFIX}/openssl/lib/pkgconfig:${DEPS_PREFIX}/onig/lib/pkgconfig:${DEPS_PREFIX}/curl/lib/pkgconfig:${DEPS_PREFIX}/libzip/lib/pkgconfig:${DEPS_PREFIX}/icu/lib/pkgconfig"
+
+          export CURL_CFLAGS="-I${DEPS_PREFIX}/curl/include"
+          export CURL_LIBS="-L${DEPS_PREFIX}/curl/lib -lcurl -L${DEPS_PREFIX}/openssl/lib -lssl -lcrypto -lz -framework CoreFoundation -framework SystemConfiguration -framework Security"
+          export OPENSSL_CFLAGS="-I${DEPS_PREFIX}/openssl/include"
+          export OPENSSL_LIBS="-L${DEPS_PREFIX}/openssl/lib -lssl -lcrypto"
+          export LIBZIP_CFLAGS="-I${DEPS_PREFIX}/libzip/include"
+          export LIBZIP_LIBS="-L${DEPS_PREFIX}/libzip/lib -lzip -lz"
+          export LIBXML_CFLAGS="-I${SDK_ROOT}/usr/include/libxml2"
+          export LIBXML_LIBS="-lxml2"
+
+          export CC="clang"
+          export CXX="clang++"
+          export CPPFLAGS="-I${DEPS_PREFIX}/openssl/include -I${DEPS_PREFIX}/onig/include -I${DEPS_PREFIX}/curl/include -I${DEPS_PREFIX}/libzip/include -I${DEPS_PREFIX}/icu/include"
+          export CFLAGS="-O2 -std=gnu17 -mmacosx-version-min=${MIN_MACOS}"
+          export CXXFLAGS="-O2 -std=gnu++17 -mmacosx-version-min=${MIN_MACOS}"
+          export LDFLAGS="-mmacosx-version-min=${MIN_MACOS} -L${DEPS_PREFIX}/openssl/lib -L${DEPS_PREFIX}/onig/lib -L${DEPS_PREFIX}/curl/lib -L${DEPS_PREFIX}/libzip/lib -L${DEPS_PREFIX}/icu/lib"
+          export LIBS="-lz -lc++"
+
           if ! ./configure \
             --prefix="${INSTALL_PREFIX}" \
-            --with-iconv="${SDK_ROOT}/usr" \
+            --with-iconv \
             --enable-fpm \
             --enable-mbstring \
             --with-curl \
@@ -212,57 +203,88 @@ jobs:
             --enable-bcmath \
             --enable-sockets \
             --with-zlib; then
-            echo "=== ULTIME RIGHE DI config.log ==="
-            if ! ./configure ... ; then
-              echo "=== SEZIONE libcurl in config.log ==="
-              grep -n "checking for libcurl" config.log | head
-              LINE=$(grep -n "checking for libcurl" config.log | head -1 | cut -d: -f1)
+            echo "=== SEZIONE libcurl in config.log ==="
+            LINE="$(grep -n 'checking for libcurl' config.log | head -1 | cut -d: -f1 || true)"
+            if [ -n "${LINE}" ]; then
               sed -n "${LINE},$((LINE+80))p" config.log
-              echo "=== ERRORI DI LINK ==="
-              grep -n -B3 -A8 "Undefined symbols\|ld: \|building for macOS" config.log | tail -n 80
-              exit 1
             fi
+            echo "=== ERRORI DI LINK ==="
+            grep -n -B3 -A8 "Undefined symbols\|ld: \|building for macOS" config.log | tail -n 80 || true
+            exit 1
+          fi
 
           make -j"${NCPU}"
           make install
-          cd "${GITHUB_WORKSPACE}"
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          PHP="${INSTALL_PREFIX}/bin/php"
+
+          "$PHP" -v
+          "${INSTALL_PREFIX}/sbin/php-fpm" -v
+
+          for ext in bcmath curl intl mbstring mysqli mysqlnd openssl PDO pdo_mysql pdo_sqlite sockets sqlite3 zip zlib; do
+            if ! "$PHP" -m | grep -qix "$ext"; then
+              echo "Estensione mancante: $ext"
+              "$PHP" -m
+              exit 1
+            fi
+          done
+
+          "$PHP" -r 'echo "curl ssl: ", curl_version()["ssl_version"], "\n";'
+
+          "$PHP" -r '
+          $f = tempnam(sys_get_temp_dir(), "zip");
+          $z = new ZipArchive();
+          if ($z->open($f, ZipArchive::OVERWRITE) !== true) { fwrite(STDERR, "zip open KO\n"); exit(1); }
+          $z->addFromString("a.txt", "ciao");
+          $z->close();
+          $z = new ZipArchive();
+          $z->open($f);
+          $d = sys_get_temp_dir() . "/ziptest_" . getmypid();
+          $z->extractTo($d);
+          $z->close();
+          echo "zip extract: ", file_get_contents($d . "/a.txt"), "\n";
+          '
+
+          # portabilità: nessun riferimento a librerie di build o Homebrew
+          for f in "${INSTALL_PREFIX}/bin/php" "${INSTALL_PREFIX}/sbin/php-fpm"; do
+            echo "=== otool -L $f ==="
+            otool -L "$f"
+            if otool -L "$f" | tail -n +2 | grep -E '/opt/homebrew|/usr/local|/Users/runner'; then
+              echo "Il binario dipende da librerie non portabili"
+              exit 1
+            fi
+          done
+
+      - name: Package
+        id: pkg
+        run: |
+          set -euo pipefail
 
           mkdir -p work/staging/bin work/staging/sbin work/staging/etc
-          cp work/install/bin/php work/staging/bin/php
-          cp work/install/sbin/php-fpm work/staging/sbin/php-fpm
+          cp "${INSTALL_PREFIX}/bin/php" work/staging/bin/php
+          cp "${INSTALL_PREFIX}/sbin/php-fpm" work/staging/sbin/php-fpm
           cp work/php-src/php.ini-development work/staging/etc/php.ini-development
           chmod +x work/staging/bin/php work/staging/sbin/php-fpm
 
-          echo "=== VERIFICA BINARI (${ARCH}) ==="
           file work/staging/bin/php work/staging/sbin/php-fpm
-          otool -L work/staging/bin/php work/staging/sbin/php-fpm
 
           OUT_TAR="php-${VER}-macos-${ARCH}.tar.gz"
           tar -czf "work/${OUT_TAR}" -C work/staging .
 
-          SIZE_BYTES=$(/usr/bin/stat -f%z "work/${OUT_TAR}")
-          SHA256=$(/usr/bin/shasum -a 256 "work/${OUT_TAR}" | /usr/bin/awk '{print $1}')
+          SIZE_BYTES="$(/usr/bin/stat -f%z "work/${OUT_TAR}")"
+          SHA256="$(/usr/bin/shasum -a 256 "work/${OUT_TAR}" | /usr/bin/awk '{print $1}')"
           TAG="php-v${VER}"
-          RELEASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${OUT_TAR}"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${OUT_TAR}"
 
-          cat <<EOF > "work/meta-${ARCH}.json"
-          {
-            "arch": "${ARCH}",
-            "url": "${RELEASE_URL}",
-            "sha256": "${SHA256}",
-            "size_bytes": ${SIZE_BYTES}
-          }
-          EOF
+          printf '{\n  "arch": "%s",\n  "url": "%s",\n  "sha256": "%s",\n  "size_bytes": %s\n}\n' \
+            "${ARCH}" "${RELEASE_URL}" "${SHA256}" "${SIZE_BYTES}" > "work/meta-${ARCH}.json"
 
           cat "work/meta-${ARCH}.json"
           echo "out_tar=${OUT_TAR}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-
-      - name: Upload build metadata artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: php-meta-${{ matrix.arch }}
-          path: work/meta-${{ matrix.arch }}.json
 
       - name: Upload config.log
         if: failure()
@@ -270,6 +292,13 @@ jobs:
         with:
           name: config-log-${{ matrix.arch }}
           path: work/php-src/config.log
+          if-no-files-found: ignore
+
+      - name: Upload build metadata artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: php-meta-${{ matrix.arch }}
+          path: work/meta-${{ matrix.arch }}.json
 
       - name: Publish Release Asset
         uses: softprops/action-gh-release@v2
