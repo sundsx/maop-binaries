@@ -232,10 +232,11 @@ jobs:
           "$PHP" -v
           "${INSTALL_PREFIX}/sbin/php-fpm" -v
 
+          MODS="$("$PHP" -m)"
           for ext in bcmath curl intl mbstring mysqli mysqlnd openssl PDO pdo_mysql pdo_sqlite sockets sqlite3 zip zlib; do
-            if ! "$PHP" -m | grep -qix "$ext"; then
+            if ! grep -qix "$ext" <<< "$MODS"; then
               echo "Estensione mancante: $ext"
-              "$PHP" -m
+              printf '%s\n' "$MODS"
               exit 1
             fi
           done
