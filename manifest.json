@@ -74,6 +74,18 @@
           "size_bytes": 43201965
         }
       }
+    },
+    "mariadb": {
+      "version": "12.3.2",
+      "min_macos": "13.0",
+      "binaries": {
+        "arm64": {
+          "min_macos": "13.0",
+          "url": "https://github.com/sundsx/maop-binaries/releases/download/mariadb-v12.3.2/mariadb-12.3.2-macos-arm64.tar.gz",
+          "sha256": "d87f361c1ac8af63e03f76533db684bc0dd47c1929a98799758e0071a713cbc2",
+          "size_bytes": 24067097
+        }
+      }
     }
   }
 }
