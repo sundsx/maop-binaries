@@ -44,150 +44,190 @@ jobs:
       fail-fast: false
       matrix:
         arch: ${{ fromJson(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash   # attiva -eo pipefail: un errore prima di "| tee" ferma lo step
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install build tools
-        run: |
-          set -e
-          brew install cmake ninja bison pkg-config
+        run: brew install cmake ninja bison pkg-config
 
-      - name: Resolve macOS deployment target
+      - name: Prepare environment
         id: target
         run: |
-          ARCH="${{ matrix.arch }}"
-          if [ "$ARCH" = "x86_64" ]; then
-            echo "macos_target=16.0" >> "$GITHUB_OUTPUT"
-            echo "openssl_target=darwin64-x86_64-cc" >> "$GITHUB_OUTPUT"
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            MACOS_TARGET="16.0"; OPENSSL_TARGET="darwin64-x86_64-cc"
           else
-            echo "macos_target=${{ inputs.min_macos }}" >> "$GITHUB_OUTPUT"
-            echo "openssl_target=darwin64-arm64-cc" >> "$GITHUB_OUTPUT"
+            MACOS_TARGET="${{ inputs.min_macos }}"; OPENSSL_TARGET="darwin64-arm64-cc"
           fi
+          echo "macos_target=${MACOS_TARGET}" >> "$GITHUB_OUTPUT"
+          echo "MACOS_TARGET=${MACOS_TARGET}" >> "$GITHUB_ENV"
+          echo "OPENSSL_TARGET=${OPENSSL_TARGET}" >> "$GITHUB_ENV"
+          echo "LOGS=${GITHUB_WORKSPACE}/work/logs" >> "$GITHUB_ENV"
+          echo "OPENSSL_PREFIX=${GITHUB_WORKSPACE}/work/deps/openssl" >> "$GITHUB_ENV"
+          if [ -d /Applications/Xcode_26.6.app ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+          # bison di Homebrew è keg-only: quello di macOS (2.3) è troppo vecchio
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          mkdir -p work/src work/mariadb-build work/logs work/install work/staging
 
-      - name: Cache static OpenSSL dep
-        uses: actions/cache@v4
+      - name: Diagnostica ambiente
+        run: |
+          {
+            sw_vers
+            uname -m
+            xcodebuild -version
+            xcrun --show-sdk-path
+            cmake --version
+            ninja --version
+            which bison
+            bison --version
+            df -h .
+          } 2>&1 | tee "$LOGS/00-environment.log"
+
+      - name: Restore OpenSSL cache
+        id: ssl-cache
+        uses: actions/cache/restore@v4
         with:
           path: work/deps/openssl
           key: mariadb-openssl-3.4.0-${{ matrix.arch }}-macos${{ steps.target.outputs.macos_target }}-v1
 
-      - name: Download, build and package MariaDB (${{ matrix.arch }})
-        id: pkg
+      - name: Build OpenSSL (statico)
+        if: steps.ssl-cache.outputs.cache-hit != 'true'
         run: |
-          set -e
-          VER="${{ inputs.mariadb_version }}"
-          ARCH="${{ matrix.arch }}"
-          MACOS_TARGET="${{ steps.target.outputs.macos_target }}"
-          OPENSSL_TARGET="${{ steps.target.outputs.openssl_target }}"
-          NCPU="$(sysctl -n hw.ncpu)"
-          WORKSPACE="${GITHUB_WORKSPACE}"
-          DEPS_PREFIX="${WORKSPACE}/work/deps"
-          INSTALL_PREFIX="${WORKSPACE}/work/install"
-
-          mkdir -p work/src work/mariadb-build work/logs "$DEPS_PREFIX" "$INSTALL_PREFIX" work/staging
-
-          OPENSSL_VER="3.4.0"
-          if [ ! -f "${DEPS_PREFIX}/openssl/lib/libcrypto.a" ]; then
-            mkdir -p work/openssl-src
-            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
-              "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VER}/openssl-${OPENSSL_VER}.tar.gz" \
-              -o "work/openssl-${OPENSSL_VER}.tar.gz"
-            tar -xzf "work/openssl-${OPENSSL_VER}.tar.gz" -C work/openssl-src --strip-components=1
-            cd work/openssl-src
-            ./Configure "${OPENSSL_TARGET}" \
-              --prefix="${DEPS_PREFIX}/openssl" \
-              --openssldir="${DEPS_PREFIX}/openssl/ssl" \
-              no-shared no-tests
-            make -j"${NCPU}" build_sw
-            make install_sw
-            cd "${WORKSPACE}"
-          fi
-
-          MDB_TAR="mariadb-${VER}.tar.gz"
+          VER="3.4.0"
+          mkdir -p work/openssl-src
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors \
-            "https://archive.mariadb.org/mariadb-${VER}/source/${MDB_TAR}" \
-            -o "work/${MDB_TAR}"
-          tar -xzf "work/${MDB_TAR}" -C work/src --strip-components=1
+            "https://github.com/openssl/openssl/releases/download/openssl-${VER}/openssl-${VER}.tar.gz" \
+            -o work/openssl.tar.gz
+          tar -xzf work/openssl.tar.gz -C work/openssl-src --strip-components=1
+          cd work/openssl-src
+          export MACOSX_DEPLOYMENT_TARGET="$MACOS_TARGET"
+          {
+            ./Configure "$OPENSSL_TARGET" --prefix="$OPENSSL_PREFIX" \
+              --openssldir="$OPENSSL_PREFIX/ssl" no-shared no-tests
+            make -j"$(sysctl -n hw.ncpu)" build_sw
+            make install_sw
+          } 2>&1 | tee "$LOGS/01-openssl.log" | grep -iE "error|warning: .*macos" || true
+          test -f "$OPENSSL_PREFIX/lib/libcrypto.a"
 
-          export DEVELOPER_DIR="/Applications/Xcode_26.6.app/Contents/Developer"
-          SDK_PATH="$(xcrun --show-sdk-path)"
-          export SDKROOT="$SDK_PATH"
-          
-          # Verifica che non ci siano -I verso SDK/usr/include nell'ambiente
-          env | grep -iE 'flags|sdk|cpath|include' || true
-          
-          rm -rf "${WORKSPACE}/work/mariadb-build"
-          mkdir -p "${WORKSPACE}/work/mariadb-build"
-          cd "${WORKSPACE}/work/mariadb-build"
-          
-          unset CPPFLAGS CFLAGS CXXFLAGS OBJCFLAGS OBJCXXFLAGS SDKROOT
-          
-          SDK_PATH="$(xcrun --show-sdk-path)"
-          set -o pipefail
-          cmake "${WORKSPACE}/work/src" \
-            -G Ninja \
+      - name: Save OpenSSL cache
+        if: steps.ssl-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: work/deps/openssl
+          key: ${{ steps.ssl-cache.outputs.cache-primary-key }}
+
+      - name: Download MariaDB
+        run: |
+          VER="${{ inputs.mariadb_version }}"
+          curl -fSL --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://archive.mariadb.org/mariadb-${VER}/source/mariadb-${VER}.tar.gz" \
+            -o work/mariadb.tar.gz 2>&1 | tee "$LOGS/02-download.log"
+          tar -xzf work/mariadb.tar.gz -C work/src --strip-components=1
+
+      - name: Configure (cmake)
+        run: |
+          cd work/mariadb-build
+          cmake "$GITHUB_WORKSPACE/work/src" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/work/install" \
             -DCMAKE_C_COMPILER="$(xcrun --find clang)" \
             -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" \
-            -DCMAKE_OSX_SYSROOT="${SDK_PATH}" \
-            -DCMAKE_OSX_ARCHITECTURES="${ARCH}" \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOS_TARGET}" \
-            -DCMAKE_OSX_SYSROOT="${SDK_PATH}" \
-            -DOPENSSL_ROOT_DIR="${DEPS_PREFIX}/openssl" \
+            -DCMAKE_OSX_SYSROOT="$(xcrun --show-sdk-path)" \
+            -DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_TARGET" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DBISON_EXECUTABLE="$(brew --prefix bison)/bin/bison" \
+            -DOPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
             -DWITH_SSL=system \
+            -DWITH_PCRE=bundled \
+            -DWITH_LIBFMT=bundled \
             -DWITH_UNIT_TESTS=OFF \
             -DPLUGIN_ROCKSDB=NO \
             -DPLUGIN_MROONGA=NO \
             -DPLUGIN_TOKUDB=NO \
             -DPLUGIN_CONNECT=NO \
             -DPLUGIN_SPIDER=NO \
-            2>&1 | tee "${WORKSPACE}/work/logs/cmake-configure.log"
+            2>&1 | tee "$LOGS/03-cmake.log"
 
-          if ! ninja -j"${NCPU}" -v 2>&1 | tee "${WORKSPACE}/work/logs/ninja-build.log"; then
-            echo "=== ESTRATTO ERRORI NINJA ==="
-            grep -n -C 8 -iE "error:|failed:|undefined symbol|ld:|clang:|ninja: build stopped" "${WORKSPACE}/work/logs/ninja-build.log" | tail -n 80 || tail -n 80 "${WORKSPACE}/work/logs/ninja-build.log"
-            exit 1
-          fi
+      - name: Build (ninja)
+        run: |
+          ninja -C work/mariadb-build -j"$(sysctl -n hw.ncpu)" 2>&1 | tee "$LOGS/04-ninja.log"
 
-          ninja install 2>&1 | tee "${WORKSPACE}/work/logs/ninja-install.log"
-          cp -f CMakeCache.txt "${WORKSPACE}/work/logs/" 2>/dev/null || true
-          find . -maxdepth 3 -name "CMakeError.log" -exec cp -f {} "${WORKSPACE}/work/logs/" \; 2>/dev/null || true
-          cd "${WORKSPACE}"
+      - name: Install
+        run: |
+          ninja -C work/mariadb-build install 2>&1 | tee "$LOGS/05-install.log"
 
-          mkdir -p work/staging/bin work/staging/sbin work/staging/share
-          for bin in mariadbd mariadb mariadb-install-db mariadb-admin mariadb-dump; do
-            if [ -f "work/install/bin/${bin}" ]; then
-              cp "work/install/bin/${bin}" "work/staging/bin/${bin}"
-              chmod +x "work/staging/bin/${bin}"
+      - name: Package
+        id: pkg
+        run: |
+          VER="${{ inputs.mariadb_version }}"
+          ARCH="${{ matrix.arch }}"
+          {
+            mkdir -p work/staging/bin work/staging/share
+            for bin in mariadbd mariadb mariadb-install-db mariadb-admin mariadb-dump my_print_defaults resolveip; do
+              SRC=""
+              for dir in bin scripts sbin; do
+                if [ -f "work/install/$dir/$bin" ]; then SRC="work/install/$dir/$bin"; break; fi
+              done
+              if [ -z "$SRC" ]; then echo "ERRORE: $bin non trovato"; find work/install -maxdepth 2; exit 1; fi
+              cp "$SRC" work/staging/bin/
+              chmod +x "work/staging/bin/$bin"
+            done
+            cp -R work/install/share/. work/staging/share/
+
+            file work/staging/bin/*
+            otool -L work/staging/bin/mariadbd
+            if otool -L work/staging/bin/mariadbd | grep -E "/opt/homebrew|/usr/local/"; then
+              echo "ERRORE: mariadbd dipende da librerie di Homebrew, non sarebbe portabile"; exit 1
             fi
-          done
-          cp -R work/install/share/english work/staging/share/ 2>/dev/null || true
-
-          echo "=== VERIFICA BINARI (${ARCH}, macOS >= ${MACOS_TARGET}) ==="
-          file work/staging/bin/*
-          otool -L work/staging/bin/mariadbd || true
+          } 2>&1 | tee "$LOGS/06-package.log"
 
           OUT_TAR="mariadb-${VER}-macos-${ARCH}.tar.gz"
           tar -czf "work/${OUT_TAR}" -C work/staging .
-
           SIZE_BYTES=$(/usr/bin/stat -f%z "work/${OUT_TAR}")
           SHA256=$(/usr/bin/shasum -a 256 "work/${OUT_TAR}" | /usr/bin/awk '{print $1}')
           TAG="mariadb-v${VER}"
-          RELEASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${OUT_TAR}"
+          URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${OUT_TAR}"
 
           cat <<EOF > "work/meta-${ARCH}.json"
-          {
-            "arch": "${ARCH}",
-            "min_macos": "${MACOS_TARGET}",
-            "url": "${RELEASE_URL}",
-            "sha256": "${SHA256}",
-            "size_bytes": ${SIZE_BYTES}
-          }
+          {"arch": "${ARCH}", "min_macos": "${MACOS_TARGET}", "url": "${URL}", "sha256": "${SHA256}", "size_bytes": ${SIZE_BYTES}}
           EOF
-
           echo "out_tar=${OUT_TAR}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Riepilogo errori
+        if: failure()
+        run: |
+          LAST=$(ls work/logs/0[1-6]-*.log 2>/dev/null | tail -n 1 || true)
+          {
+            echo "## Build fallita (${{ matrix.arch }})"
+            echo "Ultimo log: ${LAST:-nessuno}"
+            echo '```'
+            if [ -n "$LAST" ]; then
+              grep -n -A 6 -E "CMake Error|FAILED:|error:|ERRORE|Undefined symbols|ninja: build stopped" "$LAST" | head -n 80 || true
+              echo "--- ultime 40 righe ---"
+              tail -n 40 "$LAST"
+            fi
+            echo '```'
+          } | cut -c1-400 | tee "work/logs/riepilogo.md"
+          cat work/logs/riepilogo.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mariadb-logs-${{ matrix.arch }}
+          path: |
+            work/logs/
+            work/mariadb-build/CMakeCache.txt
+            work/mariadb-build/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn
 
       - name: Upload build metadata artifact
         uses: actions/upload-artifact@v4
