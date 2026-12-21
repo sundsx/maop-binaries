@@ -68,9 +68,13 @@ jobs:
           echo "OPENSSL_TARGET=${OPENSSL_TARGET}" >> "$GITHUB_ENV"
           echo "LOGS=${GITHUB_WORKSPACE}/work/logs" >> "$GITHUB_ENV"
           echo "OPENSSL_PREFIX=${GITHUB_WORKSPACE}/work/deps/openssl" >> "$GITHUB_ENV"
-          if [ -d /Applications/Xcode_26.6.app ]; then
-            echo "DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer" >> "$GITHUB_ENV"
-          fi
+          # Un solo SDK per tutto: i Command Line Tools, gli stessi che il
+          # pkg-config di Homebrew indica per le librerie di sistema
+          CLT=/Library/Developer/CommandLineTools
+          SDK="$CLT/SDKs/MacOSX26.sdk"
+          test -d "$SDK" || { echo "SDK non trovato"; ls "$CLT/SDKs"; exit 1; }
+          echo "DEVELOPER_DIR=$CLT" >> "$GITHUB_ENV"
+          echo "SDKROOT=$SDK" >> "$GITHUB_ENV"
           # bison di Homebrew è keg-only: quello di macOS (2.3) è troppo vecchio
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           mkdir -p work/src work/mariadb-build work/logs work/install work/staging
@@ -80,8 +84,9 @@ jobs:
           {
             sw_vers
             uname -m
-            xcodebuild -version
-            xcrun --show-sdk-path
+            xcrun --find clang++
+            clang++ --version
+            echo "$SDKROOT"
             cmake --version
             ninja --version
             which bison
@@ -138,7 +143,9 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/work/install" \
             -DCMAKE_C_COMPILER="$(xcrun --find clang)" \
             -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" \
-            -DCMAKE_OSX_SYSROOT="$(xcrun --show-sdk-path)" \
+            -DCMAKE_OSX_SYSROOT="$SDKROOT" \
+            -DCMAKE_C_FLAGS="-Wno-nullability-completeness" \
+            -DCMAKE_CXX_FLAGS="-Wno-nullability-completeness" \
             -DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_TARGET" \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
